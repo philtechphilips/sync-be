@@ -38,9 +38,12 @@ const schema = joi
     // Lets cluster hosts resolve to private/loopback addresses. Defaults to
     // true only in development; production should use the local agent.
     ALLOW_PRIVATE_DB_HOSTS: joi.boolean().optional(),
-    // Express "trust proxy" setting, so rate limits see the real client IP
-    // behind nginx. "loopback" trusts a proxy on the same machine.
-    TRUST_PROXY: joi.string().default('loopback'),
+    // Express "trust proxy" setting, so rate limits and logs see the real
+    // client IP. The default trusts proxies on this machine and on private
+    // networks (a reverse proxy in Docker connects from 172.16.0.0/12).
+    // Nobody on the internet connects from those addresses, so they can't
+    // fake X-Forwarded-For.
+    TRUST_PROXY: joi.string().default('loopback, linklocal, uniquelocal'),
     COOKIE_SAMESITE: joi.string().valid('lax', 'strict', 'none').default('lax'),
     COOKIE_DOMAIN: joi.string().optional(),
     // Set when running more than one API instance: agent routing and rate

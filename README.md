@@ -172,7 +172,7 @@ GOOGLE_REDIRECT_URI=https://api.example.com/v1/auth/oauth/google/callback
 # COOKIES / PROXY
 COOKIE_SAMESITE=lax                # use "none" only if the frontend is on a different site
 COOKIE_DOMAIN=                     # optional
-TRUST_PROXY=loopback               # Express "trust proxy"; loopback = nginx on the same host
+TRUST_PROXY="loopback, linklocal, uniquelocal"  # Express "trust proxy": proxies on this host or a private network (e.g. Docker)
 
 # NETWORK SAFETY
 ALLOW_PRIVATE_DB_HOSTS=            # default: true only when ENVIRONMENT=development.
