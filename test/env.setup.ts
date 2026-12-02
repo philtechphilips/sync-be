@@ -15,6 +15,9 @@ const defaults: Record<string, string> = {
   GOOGLE_CLIENT_SECRET: 'test',
   GOOGLE_REDIRECT_URI: 'http://localhost/callback',
   FRONTEND_URL: 'http://localhost:3000',
+  // The Mailpit container from test/README.md; never a real mail server.
+  SMTP_HOST: '127.0.0.1',
+  SMTP_PORT: '31025',
   SMTP_USER: 'test',
   SMTP_PASS: 'test',
   ALLOW_PRIVATE_DB_HOSTS: 'true',

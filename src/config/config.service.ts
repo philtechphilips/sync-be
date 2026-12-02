@@ -44,6 +44,8 @@ const schema = joi
     // Nobody on the internet connects from those addresses, so they can't
     // fake X-Forwarded-For.
     TRUST_PROXY: joi.string().default('loopback, linklocal, uniquelocal'),
+    // Query history older than this many days is deleted; 0 keeps it forever.
+    QUERY_LOG_RETENTION_DAYS: joi.number().integer().min(0).default(30),
     COOKIE_SAMESITE: joi.string().valid('lax', 'strict', 'none').default('lax'),
     COOKIE_DOMAIN: joi.string().optional(),
     // Set when running more than one API instance: agent routing and rate
@@ -79,6 +81,8 @@ export const config = {
     SECRET: envVars.JWTSECRET,
     RESET_SECRET:
       envVars.JWT_RESET_SECRET || `${envVars.JWTSECRET}:password-reset`,
+    VERIFY_SECRET: `${envVars.JWTSECRET}:verify-email`,
+    MFA_SECRET: `${envVars.JWTSECRET}:mfa`,
     ACCESS_EXPIRATION: envVars.JWT_ACCESS_EXPIRATION || '15m',
     REFRESH_EXPIRATION: envVars.JWT_REFRESH_EXPIRATION || '7d',
   },
@@ -107,6 +111,7 @@ export const config = {
   ALLOW_PRIVATE_DB_HOSTS:
     (envVars.ALLOW_PRIVATE_DB_HOSTS as boolean | undefined) ?? isDevelopment,
   TRUST_PROXY: envVars.TRUST_PROXY as string,
+  QUERY_LOG_RETENTION_DAYS: envVars.QUERY_LOG_RETENTION_DAYS as number,
   REDIS_URL: envVars.REDIS_URL as string | undefined,
   COOKIE: {
     SECURE: !isDevelopment && envVars.ENVIRONMENT !== 'test',

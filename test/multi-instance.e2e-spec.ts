@@ -16,6 +16,7 @@ import Redis from 'ioredis';
 import * as mysql from 'mysql2/promise';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/app.setup';
+import { confirmEmail } from './confirm-email';
 
 const run = process.env.SYNQ_E2E === '1' ? describe : describe.skip;
 const AGENT = join(__dirname, '../../synqdb-agent/index.js');
@@ -74,12 +75,13 @@ run('multiple API instances (e2e)', () => {
     await request(b.getHttpServer())
       .post('/v1/auth/register')
       .send({ email: 'm@example.com', password: 'correct horse' });
+    await confirmEmail('m@example.com');
     token = (
       await request(b.getHttpServer())
         .post('/v1/auth/login')
         .send({ email: 'm@example.com', password: 'correct horse' })
     ).body.access_token;
-    const { agentKey } = (await onB.get('/v1/auth/agent-key')).body;
+    const { agentKey } = (await onB.post('/v1/auth/rotate-agent-key')).body;
 
     const env = { PATH: process.env.PATH, HOME: home, USERPROFILE: home };
     execFileSync(

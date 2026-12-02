@@ -56,9 +56,32 @@ export class User {
   @Column({ type: 'simple-json', nullable: true })
   settings: Record<string, any>;
 
-  // NOT @Expose() — never serialised into REST responses
-  @Column({ type: 'varchar', length: 64, nullable: true, unique: true })
-  agentKey: string | null;
+  /**
+   * SHA-256 of the agent key. The key itself is shown once, when it is
+   * issued, and is never stored. Not @Expose()d.
+   */
+  @Column({ type: 'char', length: 64, nullable: true, unique: true })
+  agentKeyHash: string | null;
+
+  /** Accounts created with a password since verification became required. */
+  @Column({ default: false })
+  email_verification_required: boolean;
+
+  // Two-factor login (authenticator app). The secret is encrypted with
+  // DB_ENCRYPTION_KEY; it is set during setup and active once totp_enabled.
+  @Column({ type: 'text', nullable: true })
+  totp_secret: string | null;
+
+  @Column({ default: false })
+  totp_enabled: boolean;
+
+  /** JSON array of SHA-256 hashes of unused recovery codes. */
+  @Column({ type: 'text', nullable: true })
+  totp_recovery_codes: string | null;
+
+  /** Last accepted time step, so a code can't be replayed. */
+  @Column({ type: 'bigint', nullable: true })
+  totp_last_step: string | null;
 
   @Expose()
   @CreateDateColumn({ name: 'created_at' })

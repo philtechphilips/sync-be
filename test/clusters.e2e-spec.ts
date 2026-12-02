@@ -8,11 +8,13 @@ import { Test } from '@nestjs/testing';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { JwtService } from '@nestjs/jwt';
 import request from 'supertest';
+import { createHash } from 'crypto';
 import * as mysql from 'mysql2/promise';
 import { Client as PgClient } from 'pg';
 import * as mssql from 'mssql';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/app.setup';
+import { confirmEmail } from './confirm-email';
 import { config } from '../src/config/config.service';
 
 const run = process.env.SYNQ_E2E === '1' ? describe : describe.skip;
@@ -234,11 +236,12 @@ run('SynqDB API (e2e)', () => {
     expect(res.body.data.email).toBe('owner@example.com');
     expect(res.body.data.password).toBeUndefined();
     const [row] = await mysqlAdmin(
-      `SELECT role, agentKey FROM auth_users`,
+      `SELECT role, agentKeyHash, email_verification_required FROM auth_users`,
       'synq_meta_test',
     );
     expect(row.role).toBe('user');
-    expect(row.agentKey).not.toBe('x');
+    expect(row.agentKeyHash).toBeNull(); // issued on request, never 'x'
+    expect(Number(row.email_verification_required)).toBe(1);
   });
 
   it('logs in with an httpOnly refresh cookie and refreshes from it', async () => {
@@ -251,6 +254,13 @@ run('SynqDB API (e2e)', () => {
     expect(bad.status).toBe(401);
     expect(wrong.status).toBe(401);
     expect(bad.body.message).toBe(wrong.body.message); // no account probing
+
+    const unconfirmed = await agent
+      .post('/v1/auth/login')
+      .send({ email: 'owner@example.com', password: 'correct horse' });
+    expect(unconfirmed.status).toBe(403);
+    expect(unconfirmed.body.code).toBe('EMAIL_NOT_VERIFIED');
+    await confirmEmail('owner@example.com');
 
     const res = await agent
       .post('/v1/auth/login')
@@ -326,7 +336,15 @@ run('SynqDB API (e2e)', () => {
       `/v1/auth/cli-login/poll/${init.body.loginToken}`,
     );
     expect(poll.body.status).toBe('authorized');
-    expect(poll.body.agentKey).toBeTruthy();
+    expect(poll.body.agentKey).toMatch(/^synq_ak_/);
+    // Only the key's hash is stored.
+    const [stored] = await mysqlAdmin(
+      `SELECT agentKeyHash FROM auth_users WHERE email = 'owner@example.com'`,
+      'synq_meta_test',
+    );
+    expect(stored.agentKeyHash).toBe(
+      createHash('sha256').update(poll.body.agentKey).digest('hex'),
+    );
   });
 
   // ─── Clusters and credentials ──────────────────────────────────────────

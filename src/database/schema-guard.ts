@@ -2,6 +2,7 @@ import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { BaselineAndHardening1793000000000 } from './migrations/1793000000000-BaselineAndHardening';
 import { AgentConnections1793000000001 } from './migrations/1793000000001-AgentConnections';
+import { AccountSecurity1793000000004 } from './migrations/1793000000004-AccountSecurity';
 
 /**
  * The previous release used TypeORM `synchronize: true`, which reshapes the
@@ -29,6 +30,7 @@ export class SchemaGuard implements OnModuleInit {
       );
       await new BaselineAndHardening1793000000000().up(q);
       await new AgentConnections1793000000001().up(q);
+      await new AccountSecurity1793000000004().up(q);
     } catch (e) {
       this.logger.error(
         `Could not restore the schema: ${(e as Error).message}`,
@@ -41,6 +43,9 @@ export class SchemaGuard implements OnModuleInit {
   private async missing(q: ReturnType<DataSource['createQueryRunner']>) {
     const checks: [string, string][] = [
       ['auth_users', 'email_verified'],
+      ['auth_users', 'agentKeyHash'],
+      ['auth_users', 'email_verification_required'],
+      ['auth_users', 'totp_enabled'],
       ['clusters', 'sslMode'],
       ['clusters', 'agentConnection'],
     ];
@@ -48,6 +53,8 @@ export class SchemaGuard implements OnModuleInit {
     for (const [table, column] of checks) {
       if (!(await q.hasColumn(table, column))) gone.push(`${table}.${column}`);
     }
+    if (await q.hasColumn('auth_users', 'agentKey'))
+      gone.push('auth_users.agentKey (plain-text keys back)');
     if (await q.hasColumn('auth_users', 'refresh_token'))
       gone.push('auth_users.refresh_token (legacy column back)');
     return gone;

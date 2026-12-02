@@ -27,6 +27,10 @@ export class CliLoginRequest {
   @Column({ type: 'int', default: 0 })
   attempts: number;
 
+  /** The agent key issued on approval, encrypted until the CLI collects it. */
+  @Column({ type: 'text', nullable: true })
+  agentKeyCipher: string | null;
+
   @Column({ type: 'datetime' })
   expiresAt: Date;
 

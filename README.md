@@ -85,12 +85,12 @@ Manages the user's personal SQL library.
 ### Auth Module
 **Location**: `src/auth/`
 Handles identity management and access control.
-*   **Features**: JWT-based session management, Refresh token rotations, Social login via Google, and browser-based CLI authentication (device-flow style — no keys copied in the terminal).
+*   **Features**: JWT-based session management, Refresh token rotations, Social login via Google, email confirmation for new password accounts, two-factor login with authenticator apps (TOTP) and single-use recovery codes, and browser-based CLI authentication (device-flow style — no keys copied in the terminal).
 
 ### Agent Module
 **Location**: `src/agent/`
 Manages the local agent relay over WebSocket.
-*   **Features**: Per-user agent registration, live query routing to the connected agent, and key rotation with automatic disconnection.
+*   **Features**: Per-user agent registration, live query routing to the connected agent, and key rotation with automatic disconnection. Agent keys are stored only as SHA-256 hashes, so each key is shown once, when it's issued.
 
 ---
 
@@ -163,6 +163,8 @@ DB_ENCRYPTION_KEY=<64 hex chars>   # openssl rand -hex 32 — encrypts stored DB
 # AUTH
 JWTSECRET=<long random string>     # openssl rand -hex 32 (a warning is logged if < 32 chars)
 JWT_RESET_SECRET=<optional>        # signs password-reset links; derived from JWTSECRET if unset
+                                   # (email-confirmation links and the 2FA login step use
+                                   # their own secrets, also derived from JWTSECRET)
 JWT_ACCESS_EXPIRATION=15m
 JWT_REFRESH_EXPIRATION=7d          # refresh tokens are httpOnly cookies, stored hashed per session
 GOOGLE_CLIENT_ID=...
@@ -179,6 +181,7 @@ ALLOW_PRIVATE_DB_HOSTS=            # default: true only when ENVIRONMENT=develop
                                    # When false, clusters can't point at private/loopback
                                    # addresses; use the local agent for those.
 MAX_BACKUP_ROWS=1000000            # in-browser backups larger than this fail with a clear error
+QUERY_LOG_RETENTION_DAYS=30        # query history older than this is deleted (checked every 6 hours)
 
 # SCALING OUT (optional)
 REDIS_URL=redis://localhost:6379   # set when running more than one API instance: agent
@@ -209,8 +212,14 @@ Tests: see [test/README.md](test/README.md).
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| `POST` | `/login` | Public | Email/password login |
-| `POST` | `/register` | Public | Create account |
+| `POST` | `/login` | Public | Email/password login. With 2FA on, returns `{mfa_required, mfa_token}` instead of a session |
+| `POST` | `/register` | Public | Create account and send the confirmation email |
+| `POST` | `/verify-email` | Public | Confirm an email address with the emailed token |
+| `POST` | `/resend-verification` | Public | Send the confirmation email again (same answer for unknown addresses) |
+| `POST` | `/2fa/verify` | Public | Second sign-in step: `{code, mfa_token}` (Google sign-in sends the token as a cookie) |
+| `POST` | `/2fa/setup` | JWT | Start 2FA: returns the secret and `otpauth://` URL |
+| `POST` | `/2fa/enable` | JWT | Confirm with a code; returns 8 recovery codes, shown once |
+| `POST` | `/2fa/disable` | JWT | Turn 2FA off with a code or recovery code |
 | `POST` | `/refresh` | Public | Refresh access token |
 | `POST` | `/forgot-password` | Public | Send password reset email |
 | `POST` | `/reset-password` | Public | Reset password with token |
@@ -220,11 +229,11 @@ Tests: see [test/README.md](test/README.md).
 | `PATCH` | `/` | JWT | Update user fields |
 | `PATCH` | `/profile` | JWT | Update name / avatar / settings |
 | `PATCH` | `/password` | JWT | Change password |
-| `GET` | `/agent-key` | JWT | Get agent key (backfills if missing) |
-| `POST` | `/rotate-agent-key` | JWT | Rotate agent key, disconnect running agent |
+| `GET` | `/agent-key` | JWT | `{hasKey}`: whether an agent key exists (the key itself is never returned again) |
+| `POST` | `/rotate-agent-key` | JWT | Issue a new agent key (returned once), disconnect running agent |
 | `GET` | `/agent-status` | JWT | Check if agent is connected |
 | `POST` | `/cli-login/init` | Public | Start browser-based CLI auth — returns a short-lived `loginToken` |
-| `GET` | `/cli-login/poll/:token` | Public | Poll until user approves — returns `{status, agentKey}` |
+| `GET` | `/cli-login/poll/:token` | Public | Poll until user approves — returns `{status, agentKey}` once, then the request is deleted |
 | `POST` | `/cli-login/authorize` | JWT | Called by the web app to approve a CLI login token |
 
 ### Clusters — `/v1/clusters`
@@ -243,7 +252,8 @@ Endpoints for saving, organizing, and retrieving named SQL queries and collectio
 
 ## 🛡 Security & Performance
 
-*   **Rate Limiting**: Throttling implemented on sensitive endpoints (Auth, AI).
+*   **Rate Limiting**: Throttling implemented on sensitive endpoints (Auth, AI), keyed on the client IP behind trusted proxies (`TRUST_PROXY`).
+*   **Account security**: Email confirmation for new password accounts, optional two-factor login (codes can't be reused), agent keys and recovery codes stored only as hashes.
 *   **Parameterized Queries**: Built-in protection against SQL injection through TypeORM and native safe-binding.
 *   **Security Headers**: Helmet configured for strict Content Security Policy (CSP).
 *   **Validation Pipes**: Global pipes ensure all incoming data conforms to DTO specifications.

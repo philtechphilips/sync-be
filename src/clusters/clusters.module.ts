@@ -10,6 +10,7 @@ import { CryptographyService } from '../common/services/cryptography.service';
 import { AgentModule } from '../agent/agent.module';
 import { ConnectionManager } from './engine/connection-manager';
 import { DbExecutor } from './engine/executor';
+import { QueryLogRetention } from './query-log-retention';
 
 @Module({
   imports: [TypeOrmModule.forFeature([Cluster, QueryLog, User]), AgentModule],
@@ -20,6 +21,7 @@ import { DbExecutor } from './engine/executor';
     CryptographyService,
     ConnectionManager,
     DbExecutor,
+    QueryLogRetention,
   ],
   exports: [ClustersService],
 })

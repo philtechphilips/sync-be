@@ -32,6 +32,31 @@ export class EmailService {
     }
   }
 
+  async sendVerificationEmail(email: string, token: string): Promise<void> {
+    const url = `${config.FRONTEND_URL}/auth/verify-email?token=${encodeURIComponent(token)}`;
+    await this.transporter.sendMail({
+      from: `"SynqDB" <${config.SMTP.FROM}>`,
+      to: email,
+      subject: 'Confirm your email for SynqDB',
+      html: `
+        <!DOCTYPE html>
+        <html>
+        <body style="font-family: Arial, sans-serif; line-height: 1.6; color: #111; max-width: 560px; margin: 0 auto; padding: 24px;">
+          <h2 style="margin-top: 0;">Confirm your email</h2>
+          <p>Click the button below to confirm this address and finish setting up your SynqDB account.</p>
+          <p style="margin: 28px 0;">
+            <a href="${url}" style="background-color: #4338ca; color: #ffffff; padding: 12px 24px; text-decoration: none; border-radius: 999px; display: inline-block;">Confirm email</a>
+          </p>
+          <p>Or paste this link into your browser:</p>
+          <p style="word-break: break-all; color: #4338ca;">${url}</p>
+          <p style="color: #555;">The link expires in 24 hours. If you didn't create an account, you can ignore this email.</p>
+        </body>
+        </html>
+      `,
+      text: `Confirm your email for SynqDB\n\nOpen this link to confirm your address:\n${url}\n\nThe link expires in 24 hours. If you didn't create an account, you can ignore this email.`,
+    });
+  }
+
   async sendPasswordResetEmail(
     email: string,
     resetToken: string,

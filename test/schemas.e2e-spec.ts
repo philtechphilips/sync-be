@@ -10,6 +10,7 @@ import { Client as PgClient } from 'pg';
 import * as mssql from 'mssql';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/app.setup';
+import { confirmEmail } from './confirm-email';
 
 const run = process.env.SYNQ_E2E === '1' ? describe : describe.skip;
 const withMssql = process.env.SYNQ_E2E_MSSQL !== '0';
@@ -199,6 +200,7 @@ run('schemas, indexes and foreign keys (e2e)', () => {
     await request(app.getHttpServer())
       .post('/v1/auth/register')
       .send({ email: 's@example.com', password: 'correct horse' });
+    await confirmEmail('s@example.com');
     token = (
       await request(app.getHttpServer())
         .post('/v1/auth/login')

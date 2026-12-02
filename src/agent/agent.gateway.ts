@@ -8,12 +8,16 @@ import {
   ConnectedSocket,
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
+import { createHash } from 'crypto';
 import { Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { User } from '../auth/entities/user.entity';
 import { AgentService, sanitizeConnections } from './agent.service';
 import { config } from '../config/config.service';
+
+const sha256 = (value: string) =>
+  createHash('sha256').update(value).digest('hex');
 
 const REGISTER_TIMEOUT_MS = 15_000;
 
@@ -67,7 +71,7 @@ export class AgentGateway implements OnGatewayConnection, OnGatewayDisconnect {
     }
 
     const user = await this.userRepo.findOne({
-      where: { agentKey },
+      where: { agentKeyHash: sha256(agentKey) },
       select: ['id'],
     });
     if (!user) {

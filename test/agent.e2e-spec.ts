@@ -19,6 +19,7 @@ import { Client as PgClient } from 'pg';
 import Database from 'better-sqlite3';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/app.setup';
+import { confirmEmail } from './confirm-email';
 
 const run = process.env.SYNQ_E2E === '1' ? describe : describe.skip;
 const AGENT = join(__dirname, '../../synqdb-agent/index.js');
@@ -117,11 +118,12 @@ run('synqdb-agent (e2e)', () => {
     await request(server())
       .post('/v1/auth/register')
       .send({ email: 'agent@example.com', password: 'correct horse' });
+    await confirmEmail('agent@example.com');
     const login = await request(server())
       .post('/v1/auth/login')
       .send({ email: 'agent@example.com', password: 'correct horse' });
     token = login.body.access_token;
-    const { agentKey } = (await api.get('/v1/auth/agent-key')).body;
+    const { agentKey } = (await api.post('/v1/auth/rotate-agent-key')).body;
 
     const { port } = server().address() as AddressInfo;
     // Connections saved on the agent: the API only ever learns their names.

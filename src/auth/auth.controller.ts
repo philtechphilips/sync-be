@@ -32,11 +32,19 @@ import {
   CliLoginDenyDto,
   CliLoginInitDto,
 } from './dto/cli-login.dto';
+import {
+  ResendVerificationDto,
+  TwoFactorCodeDto,
+  TwoFactorLoginDto,
+  VerifyEmailDto,
+} from './dto/account-security.dto';
 import { config } from '../config/config.service';
 import { User } from './entities/user.entity';
 
 export const REFRESH_COOKIE = 'synq_rt';
 const STATE_COOKIE = 'synq_oauth_state';
+/** Holds the first-factor proof between Google sign-in and the 2FA code. */
+const MFA_COOKIE = 'synq_mfa';
 
 function cookieOptions(path: string, maxAgeMs?: number): CookieOptions {
   return {
@@ -79,6 +87,14 @@ export class AuthController {
     @Request() req: ExpressRequest & { user: User },
     @Res({ passthrough: true }) res: Response,
   ) {
+    // The password was right; with 2FA on, a code is still needed.
+    if (req.user.totp_enabled) {
+      return {
+        success: true,
+        mfa_required: true,
+        mfa_token: this.authService.issueMfaToken(req.user),
+      };
+    }
     const session = await this.authService.issueSession(req.user, meta(req));
     this.setRefreshCookie(res, session);
     return {
@@ -118,12 +134,72 @@ export class AuthController {
   @Post('register')
   @Public()
   async create(@Body() dto: RegisterAuthDto) {
-    const user = await this.authService.create(dto);
+    const { user, emailSent } = await this.authService.create(dto);
     return {
       success: true,
       data: user,
-      message: 'Account created successfully!',
+      verification_required: true,
+      email_sent: emailSent,
+      message: emailSent
+        ? 'Account created. Check your email to confirm your address.'
+        : "Account created, but we couldn't send the confirmation email. Try resending it.",
     };
+  }
+
+  @Post('verify-email')
+  @Public()
+  @HttpCode(200)
+  verifyEmail(@Body() dto: VerifyEmailDto) {
+    return this.authService.verifyEmail(dto.token);
+  }
+
+  @Post('resend-verification')
+  @Public()
+  @HttpCode(200)
+  resendVerification(@Body() dto: ResendVerificationDto) {
+    return this.authService.resendVerification(dto.email);
+  }
+
+  // ─── Two-factor login ───────────────────────────────────────────────────
+
+  @Post('2fa/verify')
+  @Public()
+  @HttpCode(200)
+  async verifyTwoFactor(
+    @Request() req: ExpressRequest,
+    @Body() dto: TwoFactorLoginDto,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const session = await this.authService.completeTwoFactorLogin(
+      dto.mfa_token || req.cookies?.[MFA_COOKIE],
+      dto.code,
+      meta(req),
+    );
+    res.clearCookie(MFA_COOKIE, cookieOptions('/v1/auth'));
+    this.setRefreshCookie(res, session);
+    return {
+      success: true,
+      user: session.user,
+      access_token: session.access_token,
+    };
+  }
+
+  @Post('2fa/setup')
+  @UseGuards(JwtAuthGuard)
+  setupTwoFactor(@Request() req: any) {
+    return this.authService.setupTwoFactor(req.user.id);
+  }
+
+  @Post('2fa/enable')
+  @UseGuards(JwtAuthGuard)
+  enableTwoFactor(@Request() req: any, @Body() dto: TwoFactorCodeDto) {
+    return this.authService.enableTwoFactor(req.user.id, dto.code);
+  }
+
+  @Post('2fa/disable')
+  @UseGuards(JwtAuthGuard)
+  disableTwoFactor(@Request() req: any, @Body() dto: TwoFactorCodeDto) {
+    return this.authService.disableTwoFactor(req.user.id, dto.code);
   }
 
   @Get('oauth/google')
@@ -163,6 +239,14 @@ export class AuthController {
 
     try {
       const user = await this.authService.handleGoogleCallback(code);
+      if (user.totp_enabled) {
+        res.cookie(
+          MFA_COOKIE,
+          this.authService.issueMfaToken(user),
+          cookieOptions('/v1/auth', 5 * 60 * 1000),
+        );
+        return res.redirect(`${config.FRONTEND_URL}/auth/two-factor`);
+      }
       const session = await this.authService.issueSession(user, meta(req));
       // Tokens never go in the URL: the refresh cookie is set here and the
       // frontend exchanges it for an access token on /auth/callback.
@@ -213,12 +297,14 @@ export class AuthController {
     return this.authService.resetPassword(dto);
   }
 
+  /** Whether a key exists. Keys are stored hashed and can't be shown again. */
   @Get('agent-key')
   @UseGuards(JwtAuthGuard)
   getAgentKey(@Request() req: any) {
-    return this.authService.getAgentKey(req.user.id);
+    return this.authService.getAgentKeyStatus(req.user.id);
   }
 
+  /** Issues a new key, returned this once. */
   @Post('rotate-agent-key')
   @UseGuards(JwtAuthGuard)
   rotateAgentKey(@Request() req: any) {

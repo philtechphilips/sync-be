@@ -11,6 +11,7 @@ import { AuthRepo } from './repository/auth.repository';
 import { LocalStrategy } from './strategies/local.strategy';
 import { JwtStrategy } from './strategies/jwt.strategy';
 import { EmailService } from '../common/services/email.service';
+import { CryptographyService } from '../common/services/cryptography.service';
 import { config } from '../config/config.service';
 import { AgentModule } from '../agent/agent.module';
 
@@ -25,7 +26,14 @@ import { AgentModule } from '../agent/agent.module';
     AgentModule,
   ],
   controllers: [AuthController],
-  providers: [AuthService, AuthRepo, LocalStrategy, JwtStrategy, EmailService],
+  providers: [
+    AuthService,
+    AuthRepo,
+    LocalStrategy,
+    JwtStrategy,
+    EmailService,
+    CryptographyService,
+  ],
   exports: [AuthService],
 })
 export class AuthModule {}

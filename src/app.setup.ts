@@ -77,6 +77,11 @@ export function configureApp(app: NestExpressApplication) {
     '/v1/auth/forgot-password',
     '/v1/auth/reset-password',
     '/v1/auth/cli-login/authorize',
+    '/v1/auth/verify-email',
+    '/v1/auth/resend-verification',
+    '/v1/auth/2fa/verify',
+    '/v1/auth/2fa/enable',
+    '/v1/auth/2fa/disable',
   ]) {
     app.use(
       path,

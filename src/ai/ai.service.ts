@@ -1,8 +1,11 @@
 import { Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
 import OpenAI from 'openai';
 import { ClustersService } from '../clusters/clusters.service';
 import { ClusterType } from '../clusters/entities/cluster.entity';
 import { config } from '../config/config.service';
+import { User } from '../auth/entities/user.entity';
 
 // Keeps prompts inside the model's context window for very large schemas.
 const MAX_SCHEMA_CHARS = 60_000;
@@ -11,7 +14,25 @@ const MAX_SCHEMA_CHARS = 60_000;
 export class AIService {
   private client: OpenAI | null = null;
 
-  constructor(private readonly clustersService: ClustersService) {}
+  constructor(
+    private readonly clustersService: ClustersService,
+    @InjectRepository(User) private readonly users: Repository<User>,
+  ) {}
+
+  /**
+   * Table and column names for the prompt, unless the user turned off
+   * "Include schema metadata in AI prompts" in project settings.
+   */
+  private async schemaContext(clusterId: string, userId: string) {
+    const user = await this.users.findOne({
+      where: { id: userId },
+      select: ['id', 'settings'],
+    });
+    if (user?.settings?.aiContextEnabled === false)
+      return 'not shared (the user turned off schema context)';
+    const rawSchema = await this.clustersService.getSchema(clusterId, userId);
+    return this.getCompressedSchema(rawSchema);
+  }
 
   private get openai(): OpenAI {
     if (!config.OPENAI_API_KEY) {
@@ -47,8 +68,7 @@ STRICT PostgreSQL RULES — never violate these:
 
   async generateSQL(clusterId: string, userId: string, prompt: string) {
     const cluster = await this.clustersService.findOne(clusterId, userId);
-    const rawSchema = await this.clustersService.getSchema(clusterId, userId);
-    const compactSchema = this.getCompressedSchema(rawSchema);
+    const compactSchema = await this.schemaContext(clusterId, userId);
 
     const response = await this.openai.chat.completions.create({
       model: 'gpt-4o-mini',
@@ -76,8 +96,7 @@ STRICT PostgreSQL RULES — never violate these:
     signal?: AbortSignal,
   ) {
     const cluster = await this.clustersService.findOne(clusterId, userId);
-    const rawSchema = await this.clustersService.getSchema(clusterId, userId);
-    const compactSchema = this.getCompressedSchema(rawSchema);
+    const compactSchema = await this.schemaContext(clusterId, userId);
 
     const stream = await this.openai.chat.completions.create(
       {
@@ -132,8 +151,7 @@ STRICT PostgreSQL RULES — never violate these:
 
   async optimizeSQL(clusterId: string, userId: string, sql: string) {
     const cluster = await this.clustersService.findOne(clusterId, userId);
-    const rawSchema = await this.clustersService.getSchema(clusterId, userId);
-    const compactSchema = this.getCompressedSchema(rawSchema);
+    const compactSchema = await this.schemaContext(clusterId, userId);
 
     const response = await this.openai.chat.completions.create({
       model: 'gpt-4o',

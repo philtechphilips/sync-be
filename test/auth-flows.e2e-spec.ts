@@ -11,6 +11,7 @@ import request from 'supertest';
 import * as mysql from 'mysql2/promise';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/app.setup';
+import { confirmEmail } from './confirm-email';
 import { config } from '../src/config/config.service';
 
 const run = process.env.SYNQ_E2E === '1' ? describe : describe.skip;
@@ -89,6 +90,7 @@ run('auth flows (e2e)', () => {
     await request(server())
       .post('/v1/auth/register')
       .send({ email: 'reset@example.com', password: 'old password' });
+    await confirmEmail('reset@example.com');
     const session = request.agent(server());
     expect(
       (
@@ -198,18 +200,17 @@ run('auth flows (e2e)', () => {
   });
 
   it('does not let someone pre-register a Google user and keep access', async () => {
-    // An attacker registers the victim's address with a password they know...
+    // An attacker registers the victim's address with a password they know.
+    // They can't sign in: the address was never confirmed...
     await request(server())
       .post('/v1/auth/register')
       .send({ email: 'victim@gmail.com', password: 'attacker pass' });
     const attacker = request.agent(server());
-    expect(
-      (
-        await attacker
-          .post('/v1/auth/login')
-          .send({ email: 'victim@gmail.com', password: 'attacker pass' })
-      ).status,
-    ).toBe(200);
+    const early = await attacker
+      .post('/v1/auth/login')
+      .send({ email: 'victim@gmail.com', password: 'attacker pass' });
+    expect(early.status).toBe(403);
+    expect(early.body.code).toBe('EMAIL_NOT_VERIFIED');
 
     // ...then the real owner signs in with Google.
     googleProfile = {

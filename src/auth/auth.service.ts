@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ForbiddenException,
   HttpException,
   HttpStatus,
   Injectable,
@@ -9,13 +10,7 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { LessThan, Repository } from 'typeorm';
 import { JwtService } from '@nestjs/jwt';
-import {
-  createHash,
-  randomBytes,
-  randomInt,
-  randomUUID,
-  timingSafeEqual,
-} from 'crypto';
+import { createHash, randomBytes, randomInt, timingSafeEqual } from 'crypto';
 import { UpdateProfileDto } from './dto/update-profile.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
 import { RegisterAuthDto } from './dto/register.dto';
@@ -29,6 +24,14 @@ import { AgentService } from '../agent/agent.service';
 import { User } from './entities/user.entity';
 import { AuthSession } from './entities/auth-session.entity';
 import { CliLoginRequest } from './entities/cli-login-request.entity';
+import { CryptographyService } from '../common/services/cryptography.service';
+import {
+  generateRecoveryCodes,
+  generateTotpSecret,
+  normalizeRecoveryCode,
+  otpauthUrl,
+  verifyTotp,
+} from './totp';
 
 export interface SessionMeta {
   userAgent?: string | null;
@@ -48,8 +51,11 @@ const CLI_TOKEN_TTL_MS = 5 * 60 * 1000;
 const CLI_MAX_CODE_ATTEMPTS = 5;
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
-const sha256 = (value: string) =>
+export const sha256 = (value: string) =>
   createHash('sha256').update(value).digest('hex');
+
+/** A new agent key. Only its SHA-256 is stored. */
+const newAgentKey = () => `synq_ak_${randomBytes(32).toString('base64url')}`;
 
 function safeEqualHex(a: string | null | undefined, b: string): boolean {
   if (!a || a.length !== b.length) return false;
@@ -85,6 +91,7 @@ export class AuthService {
     private readonly sessions: Repository<AuthSession>,
     @InjectRepository(CliLoginRequest)
     private readonly cliLogins: Repository<CliLoginRequest>,
+    private readonly crypto: CryptographyService,
   ) {}
 
   // ─── Credentials ─────────────────────────────────────────────────────────
@@ -99,6 +106,14 @@ export class AuthService {
       (await validatePassword(password, user.password).catch(() => false));
     if (!user || !valid)
       throw new UnauthorizedException('Invalid email or password.');
+    if (user.email_verification_required && !user.email_verified) {
+      throw new ForbiddenException({
+        statusCode: 403,
+        code: 'EMAIL_NOT_VERIFIED',
+        message:
+          'Confirm your email address first. We sent you a link when you signed up.',
+      });
+    }
     return user;
   }
 
@@ -116,11 +131,12 @@ export class AuthService {
         password: await hashPassword(dto.password),
         requires_password: true,
         email_verified: false,
+        email_verification_required: true,
         provider: 'local',
         role: 'user',
-        agentKey: randomUUID(),
       });
-      return this.getSafeUser(user);
+      const emailSent = await this.sendVerification(user);
+      return { user: this.getSafeUser(user), emailSent };
     } catch (error) {
       if ((error as { code?: string }).code === 'ER_DUP_ENTRY') {
         throw new BadRequestException(
@@ -276,22 +292,21 @@ export class AuthService {
   }
 
   // ─── Agent key ───────────────────────────────────────────────────────────
+  // Only a hash is stored, so a key can be shown once and never read back.
 
-  async getAgentKey(userId: string): Promise<{ agentKey: string }> {
+  async getAgentKeyStatus(userId: string) {
     const user = await this.findUserOrThrow(userId);
-    if (!user.agentKey) {
-      user.agentKey = randomUUID();
-      await this.authRepo.save(user);
-    }
-    return { agentKey: user.agentKey };
+    return { hasKey: !!user.agentKeyHash };
   }
 
+  /** Issues a new key (disconnecting the current agent) and returns it once. */
   async rotateAgentKey(userId: string): Promise<{ agentKey: string }> {
     const user = await this.findUserOrThrow(userId);
     await this.agentService.deregisterByUserId(userId);
-    user.agentKey = randomUUID();
+    const agentKey = newAgentKey();
+    user.agentKeyHash = sha256(agentKey);
     await this.authRepo.save(user);
-    return { agentKey: user.agentKey };
+    return { agentKey };
   }
 
   getAgentStatus(userId: string) {
@@ -396,7 +411,6 @@ export class AuthService {
         requires_password: false,
         email_verified: true,
         role: 'user',
-        agentKey: randomUUID(),
       });
     }
 
@@ -494,6 +508,172 @@ export class AuthService {
     };
   }
 
+  // ─── Email verification ──────────────────────────────────────────────────
+
+  /** Sends the confirmation link; false if the email could not be sent. */
+  private async sendVerification(user: User): Promise<boolean> {
+    const token = this.jwtService.sign(
+      { sub: user.id, type: 'verify_email', email: user.email },
+      { secret: config.JWT.VERIFY_SECRET, expiresIn: '24h' },
+    );
+    try {
+      await this.emailService.sendVerificationEmail(user.email, token);
+      return true;
+    } catch (error) {
+      this.logger.error(
+        `Failed to send verification email: ${(error as Error).message}`,
+      );
+      return false;
+    }
+  }
+
+  async verifyEmail(token: string) {
+    let decoded: { sub?: string; type?: string; email?: string };
+    try {
+      decoded = this.jwtService.verify(token, {
+        secret: config.JWT.VERIFY_SECRET,
+      });
+    } catch {
+      throw new BadRequestException(
+        'This confirmation link is invalid or has expired.',
+      );
+    }
+    const user =
+      decoded.type === 'verify_email' && decoded.sub
+        ? await this.authRepo.findOne({ id: decoded.sub })
+        : null;
+    if (!user || user.email !== decoded.email) {
+      throw new BadRequestException(
+        'This confirmation link is invalid or has expired.',
+      );
+    }
+    if (!user.email_verified) {
+      user.email_verified = true;
+      await this.authRepo.save(user);
+    }
+    return { success: true, message: 'Email confirmed. You can sign in now.' };
+  }
+
+  /** Same answer whether or not the address has an account. */
+  async resendVerification(email: string) {
+    const user = await this.authRepo.findOne({
+      email: String(email).trim().toLowerCase(),
+    });
+    if (user && user.email_verification_required && !user.email_verified)
+      await this.sendVerification(user);
+    return {
+      success: true,
+      message:
+        'If that address has an unconfirmed account, a new link is on its way.',
+    };
+  }
+
+  // ─── Two-factor login (authenticator app) ────────────────────────────────
+
+  async setupTwoFactor(userId: string) {
+    const user = await this.findUserOrThrow(userId);
+    if (user.totp_enabled)
+      throw new BadRequestException('Two-factor login is already on.');
+    const secret = generateTotpSecret();
+    user.totp_secret = this.crypto.encrypt(secret);
+    await this.authRepo.save(user);
+    return { secret, otpauthUrl: otpauthUrl(secret, user.email) };
+  }
+
+  async enableTwoFactor(userId: string, code: string) {
+    const user = await this.findUserOrThrow(userId);
+    if (user.totp_enabled)
+      throw new BadRequestException('Two-factor login is already on.');
+    if (!user.totp_secret)
+      throw new BadRequestException('Start the setup again.');
+    const step = verifyTotp(this.crypto.decrypt(user.totp_secret), code);
+    if (step === null) {
+      throw new BadRequestException(
+        "That code isn't valid. Check that your phone's clock is right and try the newest code.",
+      );
+    }
+    const recoveryCodes = generateRecoveryCodes();
+    user.totp_enabled = true;
+    user.totp_last_step = String(step);
+    user.totp_recovery_codes = JSON.stringify(
+      recoveryCodes.map((c) => sha256(normalizeRecoveryCode(c))),
+    );
+    await this.authRepo.save(user);
+    return { success: true, recoveryCodes };
+  }
+
+  async disableTwoFactor(userId: string, code: string) {
+    const user = await this.findUserOrThrow(userId);
+    if (!user.totp_enabled)
+      throw new BadRequestException('Two-factor login is already off.');
+    if (!(await this.checkSecondFactor(user, code)))
+      throw new BadRequestException("That code isn't valid.");
+    user.totp_enabled = false;
+    user.totp_secret = null;
+    user.totp_recovery_codes = null;
+    user.totp_last_step = null;
+    await this.authRepo.save(user);
+    return { success: true };
+  }
+
+  /**
+   * Accepts an authenticator code (once per time step) or an unused recovery
+   * code (removed once used).
+   */
+  private async checkSecondFactor(user: User, code: string): Promise<boolean> {
+    if (!user.totp_enabled || !user.totp_secret) return false;
+    const last =
+      user.totp_last_step === null ? null : Number(user.totp_last_step);
+    const step = verifyTotp(this.crypto.decrypt(user.totp_secret), code, last);
+    if (step !== null) {
+      user.totp_last_step = String(step);
+      await this.authRepo.save(user);
+      return true;
+    }
+    const hash = sha256(normalizeRecoveryCode(code));
+    const remaining: string[] = JSON.parse(user.totp_recovery_codes || '[]');
+    const index = remaining.findIndex((h) => safeEqualHex(h, hash));
+    if (index < 0) return false;
+    remaining.splice(index, 1);
+    user.totp_recovery_codes = JSON.stringify(remaining);
+    await this.authRepo.save(user);
+    return true;
+  }
+
+  /** Short-lived proof that the first factor passed. */
+  issueMfaToken(user: User) {
+    return this.jwtService.sign(
+      { sub: user.id, type: 'mfa' },
+      { secret: config.JWT.MFA_SECRET, expiresIn: '5m' },
+    );
+  }
+
+  async completeTwoFactorLogin(
+    mfaToken: string | undefined,
+    code: string,
+    sessionMeta: SessionMeta,
+  ) {
+    let decoded: { sub?: string; type?: string };
+    try {
+      decoded = this.jwtService.verify(String(mfaToken ?? ''), {
+        secret: config.JWT.MFA_SECRET,
+      });
+    } catch {
+      throw new UnauthorizedException(
+        'Your sign-in expired. Please sign in again.',
+      );
+    }
+    const user =
+      decoded.type === 'mfa' && decoded.sub
+        ? await this.authRepo.findOne({ id: decoded.sub })
+        : null;
+    if (!user || !user.totp_enabled)
+      throw new UnauthorizedException('Please sign in again.');
+    if (!(await this.checkSecondFactor(user, code)))
+      throw new UnauthorizedException("That code isn't valid.");
+    return this.issueSession(user, sessionMeta);
+  }
+
   // ─── Browser-based CLI auth ──────────────────────────────────────────────
   // Pending logins live in the database so any API instance can serve them.
 
@@ -563,13 +743,23 @@ export class AuthService {
         "That code doesn't match the one shown in your terminal.",
       );
     }
-    // Only one approval wins, even if two arrive at once.
+    // Only one approval wins, even if two arrive at once. The new key waits,
+    // encrypted, until the CLI collects it.
+    const agentKey = newAgentKey();
     const claimed = await this.cliLogins.update(
       { id: entry.id, status: 'pending' },
-      { status: 'authorized', userId },
+      {
+        status: 'authorized',
+        userId,
+        agentKeyCipher: this.crypto.encrypt(agentKey),
+      },
     );
     if (!claimed.affected)
       throw new BadRequestException('This login request was already handled.');
+    const user = await this.findUserOrThrow(userId);
+    await this.agentService.deregisterByUserId(userId);
+    user.agentKeyHash = sha256(agentKey);
+    await this.authRepo.save(user);
     return { success: true };
   }
 
@@ -585,10 +775,16 @@ export class AuthService {
   async pollCliLoginToken(loginToken: string) {
     const entry = await this.liveCliToken(loginToken);
     if (entry.status === 'pending') return { status: 'pending' as const };
-    await this.cliLogins.delete({ id: entry.id });
-    if (entry.status === 'denied' || !entry.userId)
+    if (entry.status === 'denied' || !entry.userId || !entry.agentKeyCipher) {
+      await this.cliLogins.delete({ id: entry.id });
       return { status: 'denied' as const };
-    const { agentKey } = await this.getAgentKey(entry.userId);
+    }
+    const agentKey = this.crypto.decrypt(entry.agentKeyCipher);
+    const user = await this.authRepo.findOne({ id: entry.userId });
+    // Approval saves the key's hash just after claiming the request.
+    if (user?.agentKeyHash !== sha256(agentKey))
+      return { status: 'pending' as const };
+    await this.cliLogins.delete({ id: entry.id });
     return { status: 'authorized' as const, agentKey };
   }
 
@@ -610,6 +806,8 @@ export class AuthService {
       settings: user.settings,
       provider: user.provider,
       has_password: !!user.password,
+      email_verified: user.email_verified,
+      two_factor_enabled: user.totp_enabled,
       createdAt: user.createdAt,
       updatedAt: user.updatedAt,
     };
